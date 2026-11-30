@@ -87,7 +87,71 @@ const ORDER_COLUMNS = {
     //   無いため、建築予定地は黙って捨てられていた。
     //   列の追加: backend/scripts/sql/2026-09-08_allgrit_place.sql
     "建築予定地（市区町村）": "place_allGrit",
-    来店予約: "reservation"
+    // ⚠️⚠️ 2026-11-30（Dashboard v2.2.314）から CSV の全項目を allGrit_db に保存する。
+    //   列の追加は Dashboard の backend/scripts/sql/2026-11-30_allgrit_db_all_columns.sql、
+    //   受け取る列の一覧は allgrit_db_order.php の $addedColumns。ここに足したら両方にも足すこと。
+    //   ⚠️ 2026-11 の CSV には「建築予定地（市区町村）」が無い（建築希望エリア（第1）が代わり）。
+    //   ⚠️ フリガナ（kana_allGrit）は上にある（以前から対応表にはあったが、列が無く捨てられていた）。
+    お客様ID: "customer_no_allGrit",
+    種別: "type_allGrit",
+    会社名: "company_allGrit",
+    引き渡し日: "delivery_allGrit",
+    LINE表示名: "line_name_allGrit",
+    生年月日: "birth_allGrit",
+    性別: "gender_allGrit",
+    電話可能な時間帯: "call_time_allGrit",
+    土地探しの状況: "land_status_allGrit",
+    動機: "motivation_allGrit",
+    資料請求状況: "document_allGrit",
+    その他の条件: "other_allGrit",
+    お友達登録状況: "friend_status_allGrit",
+    お友達登録経路: "friend_route_allGrit",
+    担当者: "staff_allGrit",
+    // ⚠️ 以前は "reservation"（保存されないキー）。取り込みの条件（isOrderTarget）もこのキーで見る
+    来店予約: "reservation_allGrit",
+    メッセージ受信: "message_allGrit",
+    オーナーID: "owner_id_allGrit",
+    流入元キャンペーン: "campaign_allGrit",
+    流入元媒体: "source_medium_allGrit",
+    流入元サイト: "source_site_allGrit",
+    GoogleClickId: "gclid_allGrit",
+    MetaClickId: "mclid_allGrit",
+    参照元URL: "referrer_allGrit",
+    登録ページURL: "landing_url_allGrit",
+    "流入元（自動判定）": "auto_source_allGrit",
+    "流入区分（自動判定）": "auto_type_allGrit",
+    タグ: "tag_allGrit",
+    年齢: "age_allGrit",
+    "建築希望エリア（第1）": "build_area1_allGrit",
+    来場希望場所: "visit_place_allGrit",
+    "建築希望エリア（第2）": "build_area2_allGrit"
+};
+/** 備考に入れない値（未入力の代わりに来る値）。⚠️ 電話可能な時間帯は未入力だと「 ~ 」で来る */
+const BLANK_VALUES = new Set(["", "~"]);
+/**
+ * 注文の反響の備考（inquiry_customer.remarks）を作る（2026-11-30 / Dashboard v2.2.314）。
+ *
+ * ⚠️ CSV の**元の見出しと値**から作る。ORDER_COLUMNS に無い見出しも入る
+ *   （ALLGRIT はアンケート項目が増えるため。建売の mapKaeruRecord と同じ考え方）。
+ * ⚠️ 先頭は「お名前：姓 名」にまとめ、姓・名の行は出さない。値が空の項目は出さない。
+ * ⚠️ LINE登録日は CSV の値のまま（date_allGrit は取り込んだ日で上書きされるため、元の日はここにしか残らない）。
+ */
+const buildOrderRemarks = (row) => {
+    const value = (key) => (row[key] ?? "").trim();
+    const lines = [];
+    const name = [value("姓"), value("名")].filter(Boolean).join(" ");
+    if (name)
+        lines.push(`お名前：${name}`);
+    for (const [rawKey, rawValue] of Object.entries(row)) {
+        const key = rawKey.trim().replace(/^"|"$/g, "");
+        if (!key || key === "姓" || key === "名")
+            continue;
+        const cell = (rawValue ?? "").trim();
+        if (BLANK_VALUES.has(cell.replace(/\s/g, "")))
+            continue;
+        lines.push(`${key}：${cell}`);
+    }
+    return lines.join("\n");
 };
 /**
  * 注文の取り込み条件。
@@ -121,8 +185,8 @@ const isOrderTarget = (record) => {
     const sei = record["sei_allGrit"] ?? "";
     const mei = record["mei_allGrit"] ?? "";
     const statusMatched = 
-    // ⚠️ 完全一致。"1" 以外（"0" や空）は対象外
-    record["reservation"] === "1" ||
+    // ⚠️ 完全一致。"1" 以外（"0" や空）は対象外。⚠️ 2026-11-30 にキー名だけ reservation → reservation_allGrit
+    record["reservation_allGrit"] === "1" ||
         // ⚠️ 完全一致。includes にしないこと
         status === "資料郵送後" ||
         // ⚠️ ここだけ部分一致。原本のまま
@@ -134,7 +198,7 @@ const isOrderTarget = (record) => {
         (!sei.includes("テスト") || !mei.includes("テスト")));
 };
 /**
- * 店舗判定。**建築予定地 → 希望エリア第1希望 → 住所** の順に見る。
+ * 店舗判定。**建築予定地 → 建築希望エリア（第1） → 希望エリア第1希望 → 住所** の順に見る。
  *
  * ⚠️ 順序の意味
  *   建築予定地 … 建てる場所。店舗の担当エリアはこれで決まる
@@ -174,6 +238,8 @@ const resolveShop = (record, brand) => {
     //   全件リスト先頭の店舗に寄る。area を追加するときは空でないことを確認する。
     const candidates = [
         record["place_allGrit"],
+        // ⚠️ 2026-11-30 追加。今の CSV では建築予定地の代わりにこれが来る（建てる場所なので希望エリアより先）
+        record["build_area1_allGrit"],
         record["city_allGrit"],
         record["address1_allGrit"]
     ];
@@ -338,7 +404,11 @@ const runAllGrit = async (id, pass) => {
     };
     /** 注文のCSVを解釈して送信待ちに積む */
     const collectOrder = async (filePath, target) => {
-        const records = (0, portalCsv_1.parseCsv)(await (0, promises_1.readFile)(filePath, "utf8")).map(row => (0, portalCsv_1.mapColumns)(row, ORDER_COLUMNS));
+        // ⚠️ 備考は CSV の元の見出しから作るので、列名を置き換える前に作っておく
+        const records = (0, portalCsv_1.parseCsv)(await (0, promises_1.readFile)(filePath, "utf8")).map((row) => ({
+            ...(0, portalCsv_1.mapColumns)(row, ORDER_COLUMNS),
+            remarks: buildOrderRemarks(row)
+        }));
         const rows = records.filter(isOrderTarget).map(record => {
             // ⚠️ 移植元は LINE 登録日を「取り込んだ当日」で上書きしている
             if (record["date_allGrit"]) {

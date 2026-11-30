@@ -48,6 +48,10 @@ const RESERVATION_ID_PREFIX = "reserve_";
 //   以前ここにあった `brand.replace("Nagomi","なごみ") + "店舗未設定"` は
 //   PG HOUSE を変換できず、shop_list に無い店舗名を作っていた。
 const notFoundShop = portalShopList_1.notFoundShopFor;
+/** ログイン画面の入力欄とボタン。⚠️ 位置ではなく name で引く（画面の上に要素が増えてもずれない） */
+const LOGIN_ID_INPUT = 'form input[name="member_id"]';
+const LOGIN_PASS_INPUT = 'form input[name="password"]';
+const LOGIN_BUTTON = 'form button[name="Submit"]';
 const DOWNLOAD_BUTTON = "//html/body/div[2]/div[2]/div[2]/div[2]/div/form/div/p/button";
 /**
  * CSV をダウンロードして保存する。
@@ -85,10 +89,19 @@ const runHomesOrder = async () => {
                 console.error(`${brand.name}_ログイン画面への遷移を再試行します:`, err);
             }
         }
-        await page.fill("//html/body/div[2]/div/div/div/form/div/dl/dd[2]/input", brand.id);
-        await page.fill("//html/body/div[2]/div/div/div/form/div/dl/dd[2]/input", brand.pass);
-        await page.click("//html/body/div[3]/div/div/div/form/div/div/div/button");
+        // ⚠️⚠️ 位置の XPath（/html/body/div[2]/… や div[3]/…）は使わない（2026-11-30）。
+        //   ログイン画面の先頭に出る要素が日によって増減し、div[2] と div[3] が入れ替わって外れていた。
+        //   さらに ID とパスワードの両方を同じ dd[2] に入れていたため、ID が空のまま送られていた。
+        //   入力欄の name（member_id / password）とボタンの name（Submit）で引く。
+        await page.fill(LOGIN_ID_INPUT, brand.id);
+        await page.fill(LOGIN_PASS_INPUT, brand.pass);
+        await page.click(LOGIN_BUTTON);
         await page.waitForLoadState("networkidle");
+        // ⚠️ ログインできたかを確かめる。失敗するとログイン画面（/login）に戻される。
+        //   確かめないと「ログイン成功」と出たまま、一覧のダウンロードで失敗したように見える。
+        if (new URL(page.url()).pathname.startsWith("/login")) {
+            throw new Error("ログイン画面のままです（ID・パスワード、またはログイン画面の作りが変わっていないか確認してください）");
+        }
         console.log(`${brand.name}_ログイン成功`);
     };
     /** 問合せメール一覧：建築予定地→住所の順で店舗を判定する */
